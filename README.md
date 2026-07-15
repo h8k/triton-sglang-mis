@@ -83,7 +83,8 @@ and fault matrix are documented in the
 | --- | --- | ---: |
 | `deploy/two_container/` + `deploy/common/` | Recommended production topology | 4 shared runtime files |
 | `deploy/single_container/` + `deploy/common/` | Platforms requiring one container lifecycle | 4 shared + 3 image/supervisor files |
-| `deploy/python_model_managed/` + `deploy/common/` | Experimental model-owned child lifecycle | 4 shared + 5 controller/image files |
+| `deploy/python_model_managed/` + `deploy/common/` | Experimental split lifecycle owner + 8 proxies | 4 shared + 5 controller/image files |
+| `deploy/python_model_managed_single_model/` + shared components | Experimental single model owning lifecycle + inference | 4 wrapper/image files |
 | `compose.rpc.yml` + `rpc_transport/` | Instrumentation and protocol development | More modular |
 | `deploy/Dockerfile` + sibling `sglang_backend` repository | Integrated-worker research and legacy comparisons | Custom image |
 
@@ -98,8 +99,12 @@ isolation. A single `sglang_runtime` controller instance starts and stops one
 SGLang child, following the process-group cleanup pattern used by the sibling
 `sglang_backend` repository. Eight separate `sglang_mis_rpc` model instances
 send inference directly to that engine, so lifecycle control does not
-serialize the inference data path. The generic RPC path retains detailed
-per-stage timings and a
+serialize the inference data path.
+For the simpler topology, `deploy/python_model_managed_single_model/` loads
+only one `sglang_mis_rpc` instance that owns SGLang and handles every request.
+It reduces model-management complexity but retains the previously measured
+single-instance throughput ceiling near 13,000 items/s.
+The generic RPC path retains detailed per-stage timings and a
 reusable protocol package. The integrated-worker path is kept for the
 isolation study and historical memfd comparisons; it is not the shortest
 route to production.
@@ -178,7 +183,8 @@ and known variance.
 | `deploy/common/` | Shared SGLang shim and Triton proxy model |
 | `deploy/two_container/` | Recommended two-container Compose deployment |
 | `deploy/single_container/` | Supervised one-container deployment |
-| `deploy/python_model_managed/` | Experimental Python-model-owned SGLang process |
+| `deploy/python_model_managed/` | Separate lifecycle controller and request proxies |
+| `deploy/python_model_managed_single_model/` | One model owning SGLang and inference |
 | `model_repository/` | Workload adapter for the integrated backend |
 | `rpc_transport/` | Instrumented binary protocol implementation |
 | `rpc_model_repository/` | Triton proxy using the instrumented transport |

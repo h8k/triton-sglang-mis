@@ -32,3 +32,4 @@ compose-config:
 	docker compose -f compose.rpc.yml config --quiet
 	docker compose -f deploy/single_container/compose.yml config --quiet
 	docker compose -f deploy/python_model_managed/compose.yml config --quiet
+	docker compose -f deploy/python_model_managed_single_model/compose.yml config --quiet

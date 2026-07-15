@@ -1,0 +1,24 @@
+services:
+  triton-sglang:
+    build:
+      context: ../..
+      dockerfile: deploy/python_model_managed_single_model/Dockerfile
+    image: triton-sglang-mis:python-model-managed-single-model
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    shm_size: 8gb
+    ports:
+      - "127.0.0.1:18000:8000"
+      - "127.0.0.1:18001:8001"
+      - "127.0.0.1:18002:8002"
+    volumes:
+      - huggingface-cache:/cache/huggingface
+    restart: "no"
+
+volumes:
+  huggingface-cache:

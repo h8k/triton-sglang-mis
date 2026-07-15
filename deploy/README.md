@@ -13,7 +13,7 @@ deploy/
 │   ├── compose.yml
 │   ├── Dockerfile
 │   └── entrypoint.py    # starts and stops both processes
-└── python_model_managed/
+├── python_model_managed/
     ├── compose.yml
     ├── Dockerfile
     └── sglang_runtime/  # one lifecycle controller owns SGLang
@@ -21,6 +21,10 @@ deploy/
         └── 1/
             ├── manager.py
             └── model.py
+└── python_model_managed_single_model/
+    ├── compose.yml
+    ├── Dockerfile
+    └── triton_model/    # one instance owns SGLang and serves requests
 ```
 
 Triton never imports SGLang. Its Python model sends binary HTTP requests to
@@ -69,7 +73,7 @@ The one-container option requires a larger custom image and cannot restart
 SGLang independently. Triton model unload also does not release the GPU;
 stopping the container does.
 
-## Option 3: SGLang managed by the Triton Python model (experimental)
+## Option 3: split lifecycle and request models (experimental)
 
 ```bash
 docker compose -f deploy/python_model_managed/compose.yml up -d --build
@@ -128,5 +132,31 @@ curl -X POST http://127.0.0.1:18000/v2/repository/models/sglang_runtime/load
 curl -f http://127.0.0.1:18000/v2/models/sglang_runtime/ready
 curl -X POST http://127.0.0.1:18000/v2/repository/models/sglang_mis_rpc/load
 ```
+
+## Option 4: one Python model owns SGLang and inference (experimental)
+
+```bash
+docker compose -f deploy/python_model_managed_single_model/compose.yml up -d --build
+curl -f http://127.0.0.1:18000/v2/models/sglang_mis_rpc/ready
+```
+
+This is the simpler, previously validated topology. Triton loads only one
+model, `sglang_mis_rpc`, with exactly one Python instance. That instance starts
+and stops the isolated SGLang child and also forwards every inference request
+to it. There is no separate `sglang_runtime` model and no custom entrypoint.
+Unloading `sglang_mis_rpc` therefore releases the SGLang process and GPU
+allocation together.
+
+The model wrapper reuses the shared binary proxy and the same lifecycle
+manager as Option 3, including process-session isolation, ordered graceful
+shutdown, bounded process-group `SIGKILL`, parent monitoring, child-process
+monitoring, and fail-closed runtime version checks.
+
+The simplicity has a known throughput cost: one synchronous Triton Python
+instance serializes the request path. On the validated L40S workload it
+saturated near 13,000 items/s at concurrency eight, compared with about 40,500
+items/s for Option 3's eight proxy instances. See the
+[single-model baseline](../docs/benchmarks/aws-g6e-python-model-managed-2026-07-15.md)
+and [split-model result](../docs/benchmarks/aws-g6e-python-model-managed-proxy-pool-2026-07-15.md).
 
 Stop any option by replacing `up -d` with `down` in its command.

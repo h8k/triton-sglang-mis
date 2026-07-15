@@ -107,6 +107,42 @@ def load_runtime_model(
             sys.modules["manager"] = previous_manager
 
 
+def load_single_managed_model(
+    manager_class: type, proxy_class: type
+) -> types.ModuleType:
+    manager_module = types.ModuleType("manager")
+    manager_module.ManagedSGLang = manager_class
+    proxy_module = types.ModuleType("proxy")
+    proxy_module.TritonPythonModel = proxy_class
+    previous_manager = sys.modules.get("manager")
+    previous_proxy = sys.modules.get("proxy")
+    sys.modules["manager"] = manager_module
+    sys.modules["proxy"] = proxy_module
+    try:
+        path = (
+            PROJECT_ROOT
+            / "deploy"
+            / "python_model_managed_single_model"
+            / "triton_model"
+            / "1"
+            / "model.py"
+        )
+        spec = importlib.util.spec_from_file_location("single_managed_model", path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        if previous_manager is None:
+            sys.modules.pop("manager", None)
+        else:
+            sys.modules["manager"] = previous_manager
+        if previous_proxy is None:
+            sys.modules.pop("proxy", None)
+        else:
+            sys.modules["proxy"] = previous_proxy
+
+
 def test_common_runtime_contains_exactly_four_payload_files() -> None:
     root = PROJECT_ROOT / "deploy" / "common"
     payloads = sorted(
@@ -217,6 +253,86 @@ def test_python_model_managed_separates_owner_from_eight_proxies() -> None:
     assert "pb_utils.unload_model" in manager
     assert compose.count("driver: nvidia") == 1
     assert "18000:8000" in compose
+
+
+def test_python_model_managed_single_model_combines_owner_and_proxy() -> None:
+    root = PROJECT_ROOT / "deploy" / "python_model_managed_single_model"
+    dockerfile = (root / "Dockerfile").read_text()
+    config = (root / "triton_model" / "config.pbtxt").read_text()
+    model = (root / "triton_model" / "1" / "model.py").read_text()
+    compose = (root / "compose.yml").read_text()
+
+    assert dockerfile.startswith("FROM nvcr.io/nvidia/tritonserver:26.05-py3")
+    assert "deploy/common/triton_model/1/model.py" in dockerfile
+    assert "deploy/python_model_managed/sglang_runtime/1/manager.py" in dockerfile
+    assert "--load-model=sglang_mis_rpc" in dockerfile
+    assert "--load-model=sglang_runtime" not in dockerfile
+    assert 'name: "sglang_mis_rpc"' in config
+    assert config.count("count: 1") == 1
+    assert "count: 8" not in config
+    assert "ManagedSGLang" in model
+    assert "ProxyModel" in model
+    assert "self.manager.start()" in model
+    assert "super().initialize(args)" in model
+    assert "self.manager.stop()" in model
+    assert compose.count("driver: nvidia") == 1
+    assert "18000:8000" in compose
+
+
+def test_single_managed_model_starts_manager_before_proxy_and_stops_both() -> None:
+    events = []
+
+    class FakeManager:
+        def __init__(self, model_config: dict, model_name: str) -> None:
+            del model_config, model_name
+
+        def start(self) -> None:
+            events.append("manager-start")
+
+        def stop(self) -> None:
+            events.append("manager-stop")
+
+    class FakeProxy:
+        def initialize(self, args: dict[str, str]) -> None:
+            del args
+            events.append("proxy-start")
+
+        def finalize(self) -> None:
+            events.append("proxy-stop")
+
+    module = load_single_managed_model(FakeManager, FakeProxy)
+    model = module.TritonPythonModel()
+    model.initialize(
+        {
+            "model_name": "sglang_mis_rpc",
+            "model_config": '{"instance_group": [{"count": 1}]}',
+        }
+    )
+    model.finalize()
+
+    assert events == [
+        "manager-start",
+        "proxy-start",
+        "proxy-stop",
+        "manager-stop",
+    ]
+
+
+def test_single_managed_model_rejects_multiple_instances() -> None:
+    class FakeManager:
+        pass
+
+    class FakeProxy:
+        pass
+
+    module = load_single_managed_model(FakeManager, FakeProxy)
+    with np.testing.assert_raises_regex(ValueError, "exactly one"):
+        module.TritonPythonModel().initialize(
+            {
+                "model_name": "sglang_mis_rpc",
+                "model_config": '{"instance_group": [{"count": 8}]}',
+            }
+        )
 
 
 def test_managed_sglang_starts_and_stops_an_isolated_process(tmp_path: Path) -> None:
