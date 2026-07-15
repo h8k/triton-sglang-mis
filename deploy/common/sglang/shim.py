@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.metadata
 import json
 import os
 import signal
@@ -241,6 +242,73 @@ def _request_stop(signum: int, frame: Any) -> None:
         _loop.call_soon_threadsafe(_loop.stop)
 
 
+def _monitor_parent(expected_parent_pid: int) -> None:
+    while not _stopping:
+        if os.getppid() != expected_parent_pid:
+            print("SGLang shim parent exited; stopping", file=sys.stderr, flush=True)
+            _request_stop(0, None)
+            return
+        time.sleep(1)
+
+
+def _pid_is_running(pid: int) -> bool:
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as stat_file:
+            return stat_file.read().split()[2] != "Z"
+    except (OSError, IndexError):
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
+
+def _monitor_engine_children(child_pids: set[int]) -> None:
+    while True:
+        if _stopping:
+            return
+        dead_pids = {pid for pid in child_pids if not _pid_is_running(pid)}
+        if dead_pids:
+            # Engine.shutdown() intentionally terminates these children. The
+            # signal handler may set _stopping while this health pass is
+            # collecting PID state, so check it again before reporting a
+            # failure.
+            if _stopping:
+                return
+            message = f"SGLang child process failure; dead pids={sorted(dead_pids)}"
+            _mark_engine_failed(message)
+            print(message, file=sys.stderr, flush=True)
+            _request_stop(0, None)
+            return
+        time.sleep(0.5)
+
+
+def _validate_runtime_versions() -> None:
+    expected = {
+        "Python": (
+            f"{sys.version_info.major}.{sys.version_info.minor}",
+            os.environ.get("SGLANG_EXPECTED_PYTHON_VERSION"),
+        ),
+        "SGLang": (
+            importlib.metadata.version("sglang"),
+            os.environ.get("SGLANG_EXPECTED_VERSION"),
+        ),
+        "apache-tvm-ffi": (
+            importlib.metadata.version("apache-tvm-ffi"),
+            os.environ.get("SGLANG_EXPECTED_TVM_FFI_VERSION"),
+        ),
+    }
+    mismatches = [
+        f"{name} expected {wanted}, got {actual}"
+        for name, (actual, wanted) in expected.items()
+        if wanted is not None and actual != wanted
+    ]
+    if mismatches:
+        raise RuntimeError("unsupported isolated runtime: " + "; ".join(mismatches))
+
+
 def main() -> None:
     global _engine, _loop
     if len(sys.argv) != 2:
@@ -252,20 +320,45 @@ def main() -> None:
     if engine_config.get("enable_mis") is not True:
         raise ValueError("engine config must enable MIS")
 
+    parent_pid_value = os.environ.get("SGLANG_PARENT_PID")
+    if parent_pid_value is not None:
+        parent_pid = int(parent_pid_value)
+        if parent_pid <= 1:
+            raise ValueError("SGLANG_PARENT_PID must identify a non-init process")
+        threading.Thread(
+            target=_monitor_parent,
+            args=(parent_pid,),
+            name="sglang-parent-monitor",
+            daemon=True,
+        ).start()
+
+    _validate_runtime_versions()
     from sglang import Engine
 
     server: Server | None = None
     exit_code = 0
+    signal.signal(signal.SIGTERM, _request_stop)
+    signal.signal(signal.SIGINT, _request_stop)
     try:
         _engine = Engine(**engine_config)
         _loop = _engine.loop
-        server = Server((host, port), Handler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        signal.signal(signal.SIGTERM, _request_stop)
-        signal.signal(signal.SIGINT, _request_stop)
-        print(f"standalone SGLang shim ready on {host}:{port}", flush=True)
-        asyncio.set_event_loop(_loop)
-        _loop.run_forever()
+        child_pids = {int(pid) for pid in _engine.get_all_child_pids()}
+        if not child_pids:
+            raise RuntimeError(
+                "SGLang did not expose scheduler/detokenizer child processes"
+            )
+        threading.Thread(
+            target=_monitor_engine_children,
+            args=(child_pids,),
+            name="sglang-child-monitor",
+            daemon=True,
+        ).start()
+        if not _stopping:
+            server = Server((host, port), Handler)
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            print(f"standalone SGLang shim ready on {host}:{port}", flush=True)
+            asyncio.set_event_loop(_loop)
+            _loop.run_forever()
     except BaseException:
         traceback.print_exc(file=sys.stderr)
         exit_code = 1

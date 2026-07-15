@@ -1,6 +1,6 @@
 # Deployment
 
-Both options use the same SGLang shim and Triton Python model:
+All options use the same SGLang shim and binary-RPC Triton Python model:
 
 ```text
 deploy/
@@ -9,10 +9,18 @@ deploy/
 │   └── triton_model/
 ├── two_container/
 │   └── compose.yml      # recommended: official images
-└── single_container/
+├── single_container/
+│   ├── compose.yml
+│   ├── Dockerfile
+│   └── entrypoint.py    # starts and stops both processes
+└── python_model_managed/
     ├── compose.yml
     ├── Dockerfile
-    └── entrypoint.py    # starts and stops both processes
+    └── sglang_runtime/  # one lifecycle controller owns SGLang
+        ├── config.pbtxt
+        └── 1/
+            ├── manager.py
+            └── model.py
 ```
 
 Triton never imports SGLang. Its Python model sends binary HTTP requests to
@@ -61,4 +69,64 @@ The one-container option requires a larger custom image and cannot restart
 SGLang independently. Triton model unload also does not release the GPU;
 stopping the container does.
 
-Stop either option by replacing `up -d` with `down` in its command.
+## Option 3: SGLang managed by the Triton Python model (experimental)
+
+```bash
+docker compose -f deploy/python_model_managed/compose.yml up -d --build
+curl -f http://127.0.0.1:18000/v2/models/sglang_mis_rpc/ready
+```
+
+This image starts Triton directly and loads two Python models. The
+`sglang_runtime` model has exactly one instance and owns the SGLang lifecycle.
+During initialization it starts the shim in a new process session, waits for
+health, and runs the same 300-item warmup. The separate `sglang_mis_rpc` model
+keeps the shared eight-instance configuration and sends requests directly to
+the one SGLang shim over loopback binary HTTP. The controller is not on the
+inference data path, and the proxy model does not start child processes.
+
+Runtime model unload sends `SIGTERM` to the shim so `Engine.shutdown()` can
+stop its children in order, waits up to 35 seconds, and then uses `SIGKILL` on
+the whole process group if required. The shim also watches its controller
+Python-stub parent and shuts down if that parent disappears unexpectedly.
+
+The crash-containment boundary follows the validated `sglang_backend` design:
+the stock Triton stub imports none of SGLang, PyTorch, TVM-FFI, FlashInfer, or
+SGLang kernels. Only the child interpreter imports that runtime. It validates
+the pinned Python/SGLang/TVM-FFI versions before import, supervises SGLang's
+scheduler and detokenizer PIDs, explicitly calls `Engine.shutdown()`, and then
+uses `os._exit()` inside the isolated child so unsafe extension destructors
+never run in the stock Triton stub.
+
+`sglang_runtime/config.pbtxt` deliberately declares one `KIND_CPU` controller
+instance. Each additional controller would otherwise start another SGLang
+engine and contend for the same GPU and port. The shared
+`common/triton_model/config.pbtxt` independently declares eight proxy
+instances, so concurrent inference is not serialized by lifecycle ownership.
+No Triton BLS hop or tensor copy through the controller is involved.
+
+If the shim or one of its scheduler/detokenizer children exits unexpectedly,
+the controller monitor unloads `sglang_mis_rpc` first and then unloads itself.
+Both model readiness endpoints then become false. Use the combined
+SGLang/Triton liveness probe shown above so the container orchestrator restarts
+the unit and reloads the explicitly controlled models.
+
+The following model parameters can be changed in
+`deploy/python_model_managed/sglang_runtime/config.pbtxt`: `SGLANG_PYTHON`,
+`SGLANG_SHIM`, `SGLANG_ENGINE_CONFIG`, `SGLANG_STARTUP_TIMEOUT`, and
+`SGLANG_SHUTDOWN_TIMEOUT`. The `EXPECTED_*_VERSION` parameters are fail-closed
+runtime guards. `SGLANG_DEPENDENT_MODELS` lists proxy models that must be
+unloaded before the controller after an unexpected engine exit.
+
+For manual lifecycle operations, unload `sglang_mis_rpc` before
+`sglang_runtime`. Load `sglang_runtime` and wait for readiness before loading
+`sglang_mis_rpc` again:
+
+```bash
+curl -X POST http://127.0.0.1:18000/v2/repository/models/sglang_mis_rpc/unload
+curl -X POST http://127.0.0.1:18000/v2/repository/models/sglang_runtime/unload
+curl -X POST http://127.0.0.1:18000/v2/repository/models/sglang_runtime/load
+curl -f http://127.0.0.1:18000/v2/models/sglang_runtime/ready
+curl -X POST http://127.0.0.1:18000/v2/repository/models/sglang_mis_rpc/load
+```
+
+Stop any option by replacing `up -d` with `down` in its command.

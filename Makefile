@@ -8,7 +8,7 @@ help:
 	@echo "lint              Run Ruff lint and formatting checks"
 	@echo "test-unit         Run CPU-only unit tests"
 	@echo "test-triton-cpu   Run real Triton fault injection in Docker"
-	@echo "compose-config    Validate both Compose configurations"
+	@echo "compose-config    Validate all Compose configurations"
 
 check: lint
 	bash ci/run_static_tests.sh
@@ -31,3 +31,4 @@ compose-config:
 	docker compose -f deploy/two_container/compose.yml config --quiet
 	docker compose -f compose.rpc.yml config --quiet
 	docker compose -f deploy/single_container/compose.yml config --quiet
+	docker compose -f deploy/python_model_managed/compose.yml config --quiet

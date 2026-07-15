@@ -1,0 +1,63 @@
+name: "sglang_runtime"
+backend: "python"
+max_batch_size: 0
+
+input [
+  {
+    name: "PING"
+    data_type: TYPE_BOOL
+    dims: [ 1 ]
+  }
+]
+
+output [
+  {
+    name: "READY"
+    data_type: TYPE_BOOL
+    dims: [ 1 ]
+  }
+]
+
+parameters {
+  key: "SGLANG_DEPENDENT_MODELS"
+  value: { string_value: "sglang_mis_rpc" }
+}
+parameters {
+  key: "SGLANG_PYTHON"
+  value: { string_value: "/opt/sglang-runtime/bin/python" }
+}
+parameters {
+  key: "SGLANG_SHIM"
+  value: { string_value: "/opt/mis/sglang/shim.py" }
+}
+parameters {
+  key: "SGLANG_ENGINE_CONFIG"
+  value: { string_value: "/opt/mis/sglang/model.json" }
+}
+parameters {
+  key: "SGLANG_STARTUP_TIMEOUT"
+  value: { string_value: "900" }
+}
+parameters {
+  key: "SGLANG_SHUTDOWN_TIMEOUT"
+  value: { string_value: "35" }
+}
+parameters {
+  key: "EXPECTED_PYTHON_VERSION"
+  value: { string_value: "3.12" }
+}
+parameters {
+  key: "EXPECTED_SGLANG_VERSION"
+  value: { string_value: "0.5.14" }
+}
+parameters {
+  key: "EXPECTED_TVM_FFI_VERSION"
+  value: { string_value: "0.1.9" }
+}
+
+instance_group [
+  {
+    count: 1
+    kind: KIND_CPU
+  }
+]
