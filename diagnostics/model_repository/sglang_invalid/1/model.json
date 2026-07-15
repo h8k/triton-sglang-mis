@@ -1,0 +1,7 @@
+{
+  "model_path": "Qwen/Qwen3-0.6B",
+  "dtype": "bfloat16",
+  "mem_fraction_static": 0.1,
+  "enable_mis": true,
+  "not_a_real_sglang_argument": true
+}

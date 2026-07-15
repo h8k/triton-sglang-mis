@@ -1,0 +1,16 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+markers = [
+  "accuracy: checkpoint-specific numerical comparison",
+  "cancellation: client cancellation and backend continuity",
+  "fault: destructive process failure injection",
+  "gpu: requires an NVIDIA GPU",
+  "integration: requires a running Triton server",
+  "lifecycle: mutates Triton model load state",
+  "soak: opt-in long-running stability test",
+]
+
+[tool.ruff]
+line-length = 88
+target-version = "py312"

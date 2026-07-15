@@ -1,0 +1,2 @@
+-r cpu.txt
+tritonclient[http]==2.70.0

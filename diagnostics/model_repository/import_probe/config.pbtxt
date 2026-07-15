@@ -1,0 +1,26 @@
+name: "import_probe"
+backend: "python"
+max_batch_size: 0
+
+input [
+  {
+    name: "MODULE"
+    data_type: TYPE_STRING
+    dims: [ 1 ]
+  }
+]
+
+output [
+  {
+    name: "IMPORTED"
+    data_type: TYPE_STRING
+    dims: [ 1 ]
+  }
+]
+
+instance_group [
+  {
+    count: 1
+    kind: KIND_MODEL
+  }
+]

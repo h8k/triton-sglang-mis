@@ -1,0 +1,67 @@
+services:
+  sglang:
+    image: lmsysorg/sglang:v0.5.14@sha256:5027e95bf6ec536856b1b52a91d1f35ff5c564ab83e8a94758a169ff09bb8df3
+    entrypoint: ["python3", "-m", "rpc_transport.sglang_binary_server"]
+    command:
+      - --engine-config
+      - /opt/mis/model/model.json
+      - --adapter
+      - /opt/mis/model/adapter.py
+      - --host
+      - 0.0.0.0
+      - --port
+      - "19000"
+      - --validate-finite-embeddings
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    shm_size: 8gb
+    ports:
+      - "127.0.0.1:19000:19000"
+    volumes:
+      - huggingface-cache:/cache/huggingface
+      - ./rpc_transport:/opt/mis/rpc_transport:ro
+      - ./model_repository/sglang_mis/1:/opt/mis/model:ro
+    environment:
+      PYTHONPATH: /opt/mis
+      HF_HOME: /cache/huggingface
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:19000/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 120
+      start_period: 30s
+    restart: "no"
+
+  triton:
+    image: nvcr.io/nvidia/tritonserver:26.05-py3@sha256:f319b4364ab48ab44c846654c4aca8ed1e1c6c1687a7c510d1c58b524ca84cdc
+    entrypoint: ["/opt/tritonserver/bin/tritonserver"]
+    command:
+      - --model-repository=/models
+      - --model-control-mode=explicit
+      - --load-model=sglang_mis_rpc
+      - --strict-readiness=true
+      - --exit-timeout-secs=30
+    depends_on:
+      sglang:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:18000:8000"
+      - "127.0.0.1:18001:8001"
+      - "127.0.0.1:18002:8002"
+    volumes:
+      - ./rpc_transport:/opt/sglang-rpc/rpc_transport:ro
+      - ./rpc_model_repository:/models:ro
+    environment:
+      RPC_PACKAGE_ROOT: /opt/sglang-rpc
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    restart: "no"
+
+volumes:
+  huggingface-cache:
